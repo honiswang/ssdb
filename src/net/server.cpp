@@ -323,22 +323,23 @@ void NetworkServer::serve(){
 		for(it = ready_list.begin(); it != ready_list.end(); it ++){
 			Link *link = *it;
 			fdes->del(link->fd());
-			// the answer of an earlier job may still be in the buffer
-			if(!link->output->empty()){
-				fdes->set(link->fd(), FDEVENT_OUT, 1, link);
-			}
 
 			if(link->error()){
 				if(link->pending_jobs > 0){
 					// a job is still running and would use the link, it is
 					// deleted when the last job is finished
-					log_warn("fd: %d, link error, deferred, pending_jobs: %d",
+					log_debug("fd: %d, link error, deferred, pending_jobs: %d",
 						link->fd(), link->pending_jobs);
 					continue;
 				}
 				this->link_count --;
 				delete link;
 				continue;
+			}
+
+			// the answer of an earlier job may still be in the buffer
+			if(!link->output->empty()){
+				fdes->set(link->fd(), FDEVENT_OUT, 1, link);
 			}
 
 			const Request *req = link->recv();

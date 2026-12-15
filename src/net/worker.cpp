@@ -39,7 +39,7 @@ void ProcWorker::send_response(ProcJob *job){
 	 * they may be executed by different threads.
 	 */
 	if(job->link->add_output(job->seq, job->resp.resp) < 0){
-		log_warn("write failed: %s", strerror(errno));
+		log_debug("write failed: %s", strerror(errno));
 		job->result = PROC_ERROR;
 	}
 }
