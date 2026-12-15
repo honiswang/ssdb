@@ -17,6 +17,8 @@ class NetworkServer;
 #define PROC_ERROR		-1
 #define PROC_THREAD     1
 #define PROC_BACKEND	100
+// the command has to wait until the reads of its connection are finished
+#define PROC_DEFERRED	2
 
 // the pool that executes a command
 #define POOL_NONE		0

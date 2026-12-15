@@ -12,6 +12,7 @@ found in the LICENSE file.
 
 #include "link.h"
 #include "link_addr.h"
+#include "proc.h"
 
 #include "link_redis.cpp"
 
@@ -32,6 +33,7 @@ Link::Link(bool is_server){
 	pending_jobs = 0;
 	pending_writes = 0;
 	pending_reads = 0;
+	deferred_job = NULL;
 	next_job_seq = 0;
 	next_output_seq = 0;
 	
@@ -44,6 +46,10 @@ Link::Link(bool is_server){
 }
 
 Link::~Link(){
+	if(deferred_job){
+		delete deferred_job;
+		deferred_job = NULL;
+	}
 	if(redis){
 		delete redis;
 	}

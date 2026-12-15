@@ -18,6 +18,8 @@ found in the LICENSE file.
 
 #include "link_redis.h"
 
+struct ProcJob;
+
 class Link{
 	private:
 		int sock;
@@ -49,6 +51,12 @@ class Link{
 		 */
 		int pending_writes;
 		int pending_reads;
+		/*
+		 * A write that was parsed while reads of this connection are still
+		 * running. It is dispatched when they are finished, so that it can
+		 * not overtake them.
+		 */
+		ProcJob *deferred_job;
 
 		Buffer *input;
 		Buffer *output;

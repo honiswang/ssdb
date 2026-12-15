@@ -92,6 +92,62 @@ def test_concurrent_incr():
     check('no errors during the concurrent run', errors, [])
     c.close()
 
+def test_pipelined_read_write():
+    """reads pipelined with a write: the write must not overtake them"""
+    n = 200
+    s = socket.create_connection((HOST, PORT), 10)
+    s.settimeout(30)
+    buf = b''
+    bad = 0
+    for i in range(n):
+        key = 't_prw%d' % i
+        old = 'old%d' % i
+        new = 'new%d' % i
+        # the old value, written synchronously
+        s.sendall(encode(['set', key, old]))
+        got = read_packet(s, buf)
+        buf = got[1]
+        # get (old), set (new), get (new) in one batch
+        s.sendall(encode(['get', key]) + encode(['set', key, new]) + encode(['get', key]))
+        got = []
+        buf_tmp = buf
+        while len(got) < 6:
+            r = read_packet(s, buf_tmp)
+            if not r[0]:
+                break
+            got.extend(r[0])
+            buf_tmp = r[1]
+        buf = buf_tmp
+        if len(got) < 6 or got[1] != old or got[5] != new:
+            bad += 1
+            if bad <= 3:
+                print('   violated: round %d got=%r want %r / %r' % (i, got, old, new))
+    s.close()
+    check('pipelined read/write keeps the order', bad, 0)
+
+def read_packet(s, buf):
+    """reads one response (a list of records), returns (records, buffer)"""
+    out = []
+    while True:
+        while b'\n' not in buf:
+            d = s.recv(65536)
+            if not d:
+                return out, buf
+            buf += d
+        i = buf.index(b'\n')
+        line, buf = buf[:i], buf[i + 1:]
+        if not line.strip():
+            if out:
+                return out, buf
+            continue
+        ln = int(line)
+        while len(buf) < ln + 1:
+            buf += s.recv(65536)
+        out.append(buf[:ln].decode())
+        buf = buf[ln:]
+        if buf[:1] == b'\n':
+            buf = buf[1:]
+
 def test_read_your_writes():
     """a read must see the write that was sent before it on the same connection"""
     c = SSDB(HOST, PORT)
@@ -225,6 +281,7 @@ def main():
     test_concurrent_incr()
     test_pipelined_order()
     test_read_your_writes()
+    test_pipelined_read_write()
 
     print()
     if failed:

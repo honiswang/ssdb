@@ -365,6 +365,15 @@ void NetworkServer::serve(){
 				fdes->set(link->fd(), FDEVENT_OUT, 1, link);
 			}
 
+			/*
+			 * A write is waiting for the reads of this connection, no further
+			 * command may be parsed until it was dispatched.
+			 */
+			if(link->deferred_job != NULL){
+				fdes->set(link->fd(), FDEVENT_IN, 1, link);
+				continue;
+			}
+
 			const Request *req = link->recv();
 			if(req == NULL){
 				log_warn("fd: %d, link parse error, delete link", link->fd());
@@ -394,16 +403,20 @@ void NetworkServer::serve(){
 			int result = this->proc(job);
 			if(result == PROC_THREAD){
 				/*
-				 * The commands of a connection are executed in order. As long
-				 * as only the writer (which runs one command after the other)
-				 * is working for this connection, the next command can be
-				 * parsed right away. While a read is still running in the
-				 * reader pool, a later write must not overtake it, so the
-				 * connection is not read ahead then.
+				 * The next command of the connection is parsed right away, so
+				 * that several commands of it can be in flight. The order of
+				 * the commands is kept by the choice of the pool (see proc())
+				 * and by holding a write back while a read of the connection
+				 * is still running.
 				 */
-				if(link->pending_reads == 0 && !link->input->empty()){
+				if(!link->input->empty()){
 					ready_list_2.push_back(link);
 				}
+			}else if(result == PROC_DEFERRED){
+				/*
+				 * The command waits for the reads that are still running for
+				 * this connection, it is dispatched from proc_result().
+				 */
 			}else if(result == PROC_BACKEND){
 				link->pending_jobs --;
 				// link_count does not include backend links
@@ -473,9 +486,6 @@ int NetworkServer::proc_result(ProcJob *job, ready_list_t *ready_list){
 		}
 	}
 
-	if(result == PROC_ERROR){
-		link->mark_error();
-	}
 	if(link->error()){
 		if(link->pending_jobs > 0){
 			// the link must not be deleted while a job is still running, it
@@ -485,10 +495,42 @@ int NetworkServer::proc_result(ProcJob *job, ready_list_t *ready_list){
 		ready_list->push_back(link);
 		return result;
 	}
+
+	/*
+	 * A write that was parsed while reads of this connection were running
+	 * is dispatched once those reads are finished.
+	 */
+	if(link->deferred_job != NULL && link->pending_reads == 0){
+		ProcJob *dj = link->deferred_job;
+		link->deferred_job = NULL;
+
+		int r = this->proc(dj);
+		if(r == PROC_DEFERRED){
+			link->deferred_job = dj;
+		}else if(r == PROC_BACKEND){
+			link->pending_jobs --;
+			this->link_count --;
+		}else if(r != PROC_THREAD){
+			link->pending_jobs --;
+			proc_result(dj, ready_list);
+		}
+		// the connection may be read ahead again
+		if(r == PROC_THREAD && !link->input->empty()){
+			ready_list->push_back(link);
+		}
+	}
+
+	if(result == PROC_ERROR){
+		link->mark_error();
+	}
 	{
 		if(link->output->empty()){
 			fdes->clr(link->fd(), FDEVENT_OUT);
-			if(link->input->empty()){
+			if(link->input->empty() || link->deferred_job != NULL){
+				/*
+				 * While a write is waiting for the reads of this connection,
+				 * no further command may be parsed.
+				 */
 				fdes->set(link->fd(), FDEVENT_IN, 1, link);
 			}else{
 				ready_list->push_back(link);
@@ -594,6 +636,15 @@ int NetworkServer::proc(ProcJob *job){
 		}
 		
 		if(job->cmd->flags & Command::FLAG_THREAD){
+			/*
+			 * A write must not overtake the reads that are still running for
+			 * this connection. It is kept and dispatched once they are done.
+			 */
+			if((job->cmd->flags & Command::FLAG_WRITE) && job->link->pending_reads > 0){
+				job->link->deferred_job = job;
+				return PROC_DEFERRED;
+			}
+
 			/*
 			 * A read that follows a command that is still running for the
 			 * same connection is executed by the writer, which runs the
