@@ -39,6 +39,16 @@ class Link{
 		// number of jobs that are still running for this link. The link must
 		// not be deleted while a job is running, it would still use it.
 		int pending_jobs;
+		/*
+		 * pending_writes:  jobs running in the writer pool, which executes
+		 *                  one command after the other.
+		 * pending_reads:   jobs running in the reader or the slow pool,
+		 *                  which execute several commands at the same time.
+		 * A connection may only be read ahead while pending_reads is zero,
+		 * otherwise a later write could overtake an earlier read.
+		 */
+		int pending_writes;
+		int pending_reads;
 
 		Buffer *input;
 		Buffer *output;

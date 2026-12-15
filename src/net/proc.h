@@ -18,6 +18,11 @@ class NetworkServer;
 #define PROC_THREAD     1
 #define PROC_BACKEND	100
 
+// the pool that executes a command
+#define POOL_NONE		0
+#define POOL_WRITER		1	// one command after the other
+#define POOL_PARALLEL	2	// several commands at the same time
+
 #define DEF_PROC(f) int proc_##f(NetworkServer *net, Link *link, const Request &req, Response *resp)
 
 typedef std::vector<Bytes> Request;
@@ -61,6 +66,8 @@ struct ProcJob{
 	// the position of the command in the stream of the connection, the
 	// answers are sent in this order
 	uint64_t seq;
+	// the pool that executes the command, see POOL_*
+	int pool_kind;
 	/*
 	 * The arguments of the request belong to the link, which may parse the
 	 * next command of the same connection before this job is executed. The
@@ -81,6 +88,7 @@ struct ProcJob{
 		time_proc = 0;
 		req = NULL;
 		seq = 0;
+		pool_kind = POOL_NONE;
 	}
 	~ProcJob(){
 	}

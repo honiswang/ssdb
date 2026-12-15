@@ -30,6 +30,8 @@ Link::Link(bool is_server){
 	auth = false;
 	ignore_key_range = false;
 	pending_jobs = 0;
+	pending_writes = 0;
+	pending_reads = 0;
 	next_job_seq = 0;
 	next_output_seq = 0;
 	

@@ -347,7 +347,8 @@ void BinlogQueue::Delete(const leveldb::Slice& key){
 
 leveldb::Status BinlogQueue::flush_group(){
 	Locking l(&this->mutex);
-	if(this->group_batch.ApproximateSize() == 0){
+	// an empty WriteBatch still has its header, so it is not of size zero
+	if(this->group_batch.ApproximateSize() <= 12){
 		return leveldb::Status::OK();
 	}
 

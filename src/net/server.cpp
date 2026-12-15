@@ -394,11 +394,16 @@ void NetworkServer::serve(){
 			int result = this->proc(job);
 			if(result == PROC_THREAD){
 				/*
-				 * The command is executed by a worker. The next command of
-				 * the connection is parsed after this one is answered, so
-				 * the commands of a connection are executed in order. That
-				 * matters when a write and a read are pipelined together.
+				 * The commands of a connection are executed in order. As long
+				 * as only the writer (which runs one command after the other)
+				 * is working for this connection, the next command can be
+				 * parsed right away. While a read is still running in the
+				 * reader pool, a later write must not overtake it, so the
+				 * connection is not read ahead then.
 				 */
+				if(link->pending_reads == 0 && !link->input->empty()){
+					ready_list_2.push_back(link);
+				}
 			}else if(result == PROC_BACKEND){
 				link->pending_jobs --;
 				// link_count does not include backend links
@@ -457,8 +462,16 @@ int NetworkServer::proc_result(ProcJob *job, ready_list_t *ready_list){
 		job->cmd->time_wait += job->time_wait;
 		job->cmd->time_proc += job->time_proc;
 	}
-	delete job;
-	link->pending_jobs --;
+	{
+		int pool_kind = job->pool_kind;
+		delete job;
+		link->pending_jobs --;
+		if(pool_kind == POOL_WRITER){
+			link->pending_writes --;
+		}else if(pool_kind == POOL_PARALLEL){
+			link->pending_reads --;
+		}
+	}
 
 	if(result == PROC_ERROR){
 		link->mark_error();
@@ -581,11 +594,24 @@ int NetworkServer::proc(ProcJob *job){
 		}
 		
 		if(job->cmd->flags & Command::FLAG_THREAD){
-			if(job->cmd->flags & Command::FLAG_WRITE){
+			/*
+			 * A read that follows a command that is still running for the
+			 * same connection is executed by the writer, which runs the
+			 * commands one after the other. That keeps the order of the
+			 * commands of a connection while its next command may already
+			 * be parsed.
+			 */
+			if((job->cmd->flags & Command::FLAG_WRITE) || job->link->pending_writes > 0){
+				job->pool_kind = POOL_WRITER;
+				job->link->pending_writes ++;
 				writer->push(job);
 			}else if(job->cmd->flags & Command::FLAG_SLOW){
+				job->pool_kind = POOL_PARALLEL;
+				job->link->pending_reads ++;
 				slow->push(job);
 			}else{
+				job->pool_kind = POOL_PARALLEL;
+				job->link->pending_reads ++;
 				reader->push(job);
 			}
 			return PROC_THREAD;
