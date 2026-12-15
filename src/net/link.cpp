@@ -351,6 +351,11 @@ const std::vector<Bytes>* Link::recv(){
 		if(redis == NULL){
 			redis = new RedisLink();
 		}
+		/*
+		 * The answer of the command is formatted with the description of the
+		 * command itself, several commands of a connection can be in flight.
+		 */
+		redis->set_cur_seq(this->next_job_seq);
 		const std::vector<Bytes> *ret = redis->recv_req(input);
 		if(ret){
 			this->recv_data = *ret;
@@ -457,20 +462,21 @@ int Link::add_output(uint64_t seq, const std::vector<std::string> &resp){
 		}
 		std::vector<std::string> packet = it->second;
 		pending_output.erase(it);
+		uint64_t seq = this->next_output_seq;
 		this->next_output_seq ++;
-		this->append_output(packet);
+		this->append_output(seq, packet);
 	}
 
 	return this->write_output();
 }
 
-int Link::append_output(const std::vector<std::string> &resp){
+int Link::append_output(uint64_t seq, const std::vector<std::string> &resp){
 	if(resp.empty()){
 		return 0;
 	}
 	// Redis protocol supports
 	if(this->redis){
-		return this->redis->send_resp(this->output, resp);
+		return this->redis->send_resp(this->output, resp, seq);
 	}
 
 	for(int i=0; i<(int)resp.size(); i++){
@@ -482,7 +488,7 @@ int Link::append_output(const std::vector<std::string> &resp){
 
 int Link::send(const std::vector<std::string> &resp){
 	Locking l(&this->output_mutex);
-	return this->append_output(resp);
+	return this->append_output(0, resp);
 }
 
 int Link::send(const std::vector<Bytes> &resp){

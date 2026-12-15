@@ -385,6 +385,31 @@ bool str_to_int64_checked(const char *p, int size, int64_t *out){
 	return str_to_int64_checked(std::string(p, size), out);
 }
 
+static inline
+bool str_to_uint64_checked(const std::string &str, uint64_t *out){
+	const char *start = str.c_str();
+	char *end = NULL;
+	if(start[0] == '-'){
+		// a negative number is not an unsigned one
+		return false;
+	}
+	errno = 0;
+	unsigned long long v = strtoull(start, &end, 10);
+	if(errno == ERANGE){
+		return false;
+	}
+	if(end == start || *end != '\0' || (size_t)(end - start) != str.size()){
+		return false;
+	}
+	*out = (uint64_t)v;
+	return true;
+}
+
+static inline
+bool str_to_uint64_checked(const char *p, int size, uint64_t *out){
+	return str_to_uint64_checked(std::string(p, size), out);
+}
+
 /* a + b without signed overflow */
 static inline
 bool add_int64_checked(int64_t a, int64_t b, int64_t *out){

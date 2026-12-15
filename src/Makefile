@@ -1,6 +1,6 @@
 include ../build_config.mk
 
-OBJS = proc_sys.o proc_kv.o proc_hash.o proc_zset.o proc_queue.o \
+OBJS = proc_sys.o proc_kv.o proc_hash.o proc_zset.o proc_queue.o proc_redis.o \
 	backend_dump.o backend_sync.o slave.o \
 	serv.o
 LIBS = ./ssdb/libssdb.a ./util/libutil.a ./net/libnet.a
@@ -31,6 +31,8 @@ proc_zset.o: proc_zset.cpp
 	${CXX} ${CFLAGS} -c proc_zset.cpp
 proc_queue.o: proc_queue.cpp
 	${CXX} ${CFLAGS} -c proc_queue.cpp
+proc_redis.o: proc_redis.h proc_redis.cpp
+	${CXX} ${CFLAGS} -c proc_redis.cpp
 
 serv.o: serv.h serv.cpp
 	${CXX} ${CFLAGS} -c serv.cpp

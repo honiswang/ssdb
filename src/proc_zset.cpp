@@ -346,11 +346,13 @@ int proc_zrscan(NetworkServer *net, Link *link, const Request &req, Response *re
 	SSDBServer *serv = (SSDBServer *)net->data;
 	CHECK_NUM_PARAMS(6);
 
+	// zscan name key score_start score_end limit [offset]
 	uint64_t limit = req[5].Uint64();
 	uint64_t offset = 0;
 	if(req.size() > 6){
-		offset = limit;
-		limit = offset + req[6].Uint64();
+		offset = req[6].Uint64();
+		// the iterator has to produce the skipped items as well
+		limit += offset;
 	}
 	ZIterator *it = serv->ssdb->zrscan(req[1], req[2], req[3], req[4], limit);
 	if(offset > 0){

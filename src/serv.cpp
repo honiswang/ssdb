@@ -14,6 +14,7 @@ found in the LICENSE file.
 #include "proc_hash.h"
 #include "proc_zset.h"
 #include "proc_queue.h"
+#include "proc_redis.h"
 
 #define REG_PROC(c, f)     net->proc_map.set_proc(#c, f, proc_##c)
 
@@ -139,6 +140,63 @@ void SSDBServer::reg_procs(NetworkServer *net){
 	REG_PROC(get_key_range, "r");
 	REG_PROC(get_kv_range, "r");
 	REG_PROC(set_kv_range, "r");
+
+	/*
+	 * The commands of the Redis protocol layer, they implement the Redis
+	 * semantics (the types of a key, the expire of a hash, ...).
+	 * redis_blpop and redis_brpop may wait for a push, they must not block
+	 * the only writer thread.
+	 */
+	REG_PROC(redis_set, "wt");
+	REG_PROC(redis_setnx, "wt");
+	REG_PROC(redis_append, "wt");
+	REG_PROC(redis_setrange, "wt");
+	REG_PROC(redis_incrbyfloat, "wt");
+	REG_PROC(redis_exists, "rt");
+	REG_PROC(redis_del, "wt");
+	REG_PROC(redis_type, "rt");
+	REG_PROC(redis_expire, "wt");
+	REG_PROC(redis_pexpire, "wt");
+	REG_PROC(redis_expireat, "wt");
+	REG_PROC(redis_pexpireat, "wt");
+	REG_PROC(redis_persist, "wt");
+	REG_PROC(redis_ttl, "rt");
+	REG_PROC(redis_pttl, "rt");
+	REG_PROC(redis_keys, "rt");
+	REG_PROC(redis_scan, "rt");
+
+	REG_PROC(redis_hset, "wt");
+	REG_PROC(redis_hsetnx, "wt");
+	REG_PROC(redis_hscan, "rt");
+
+	REG_PROC(redis_zadd, "wt");
+	REG_PROC(redis_zincr, "wt");
+	REG_PROC(redis_zscan, "rt");
+	REG_PROC(redis_zpopmin, "wt");
+	REG_PROC(redis_zpopmax, "wt");
+	REG_PROC(redis_zrandmember, "rt");
+
+	REG_PROC(redis_ltrim, "wt");
+	REG_PROC(redis_lrem, "wt");
+	REG_PROC(redis_linsert, "wt");
+	REG_PROC(redis_blpop, "rt");
+	REG_PROC(redis_brpop, "rt");
+
+	REG_PROC(redis_multi, "rt");
+	REG_PROC(redis_exec, "wt");
+	REG_PROC(redis_discard, "rt");
+	REG_PROC(redis_watch, "rt");
+	REG_PROC(redis_unwatch, "rt");
+	REG_PROC(redis_queued, "rt");
+	REG_PROC(redis_syntax_error, "rt");
+	REG_PROC(redis_unknown_command, "rt");
+
+	REG_PROC(redis_echo, "rt");
+	REG_PROC(redis_select, "rt");
+	REG_PROC(redis_quit, "rt");
+	REG_PROC(redis_client, "rt");
+	REG_PROC(redis_command, "rt");
+	REG_PROC(redis_info, "rt");
 }
 
 

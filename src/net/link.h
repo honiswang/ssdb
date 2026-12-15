@@ -136,7 +136,13 @@ class Link{
 		int add_output(uint64_t seq, const std::vector<std::string> &packet);
 		// appends the answer to the output buffer, the caller has to hold
 		// output_mutex
-		int append_output(const std::vector<std::string> &packet);
+		int append_output(uint64_t seq, const std::vector<std::string> &packet);
+
+		// the state of the Redis protocol of this connection, NULL if the
+		// connection never sent a Redis command
+		RedisLink* redis_link(){
+			return redis;
+		}
 
 		const std::vector<Bytes>* last_recv(){
 			return &recv_data;

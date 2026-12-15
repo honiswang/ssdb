@@ -23,9 +23,12 @@ public:
 	// or if the key exist but has no associated expire. Starting with Redis 2.8.."
 	// I stick to Redis 2.6
 	int64_t get_ttl(const Bytes &key);
+	// the time the key expires at, in milliseconds
+	bool get_expire_at(const Bytes &key, int64_t *expired_ms);
 	// The caller must hold mutex before calling set/del functions
 	int del_ttl(const Bytes &key);
 	int set_ttl(const Bytes &key, int64_t ttl);
+	int set_ttl_ms(const Bytes &key, int64_t ttl_ms);
 
 private:
 	SSDB *ssdb;

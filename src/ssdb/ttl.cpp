@@ -12,6 +12,43 @@ found in the LICENSE file.
 #define EXPIRATION_LIST_KEY "\xff\xff\xff\xff\xff|EXPIRE_LIST|KV"
 #define BATCH_SIZE    1000
 
+/*
+ * Removes the key from every namespace. A key of redis has one type, but the
+ * types of ssdb are stored apart, so a key that expires may be a hash, a zset
+ * or a list as well as a plain value.
+ */
+static void expire_key(SSDB *ssdb, const Bytes &key){
+	ssdb->del(key);
+
+	if(ssdb->hsize(key) > 0){
+		ssdb->hclear(key);
+	}
+	if(ssdb->zsize(key) > 0){
+		std::string key_start, score_start;
+		while(1){
+			ZIterator *it = ssdb->zscan(key, key_start, score_start, "", 1000);
+			int num = 0;
+			while(it->next()){
+				key_start = it->key;
+				score_start = it->score;
+				if(ssdb->zdel(key, key_start) == -1){
+					break;
+				}
+				num ++;
+			}
+			delete it;
+			if(num == 0){
+				break;
+			}
+		}
+	}
+	if(ssdb->qsize(key) > 0){
+		std::string item;
+		while(ssdb->qpop_front(key, &item) == 1){
+		}
+	}
+}
+
 ExpirationHandler::ExpirationHandler(SSDB *ssdb){
 	this->ssdb = ssdb;
 	this->thread_quit = false;
@@ -47,7 +84,11 @@ void ExpirationHandler::stop(){
 }
 
 int ExpirationHandler::set_ttl(const Bytes &key, int64_t ttl){
-	int64_t expired = time_ms() + ttl * 1000;
+	return this->set_ttl_ms(key, ttl * 1000);
+}
+
+int ExpirationHandler::set_ttl_ms(const Bytes &key, int64_t ttl_ms){
+	int64_t expired = time_ms() + ttl_ms;
 	std::string expire_str = str(expired);
 	int ret = ssdb->zset(this->list_name, key, expire_str);
 	if(ret == -1){
@@ -71,19 +112,28 @@ int ExpirationHandler::set_ttl(const Bytes &key, int64_t ttl){
 }
 
 int ExpirationHandler::del_ttl(const Bytes &key){
-	// 这样用是有 bug 的, 虽然 fast_keys 为空, 不代表整个 ttl 队列为空
-	// if(!this->fast_keys.empty()){
-	if(first_timeout != INT64_MAX){
-		fast_keys.del(key.String());
-		ssdb->zdel(this->list_name, key);
-	}
+	/*
+	 * The list of expirations lives in the database as well as in fast_keys,
+	 * the entry has to be removed from both even when fast_keys is empty,
+	 * otherwise the key would still be expired after it expires.
+	 */
+	fast_keys.del(key.String());
+	ssdb->zdel(this->list_name, key);
 	return 0;
 }
 
-int64_t ExpirationHandler::get_ttl(const Bytes &key){
+bool ExpirationHandler::get_expire_at(const Bytes &key, int64_t *expired_ms){
 	std::string score;
 	if(ssdb->zget(this->list_name, key, &score) == 1){
-		int64_t ex = str_to_int64(score);
+		*expired_ms = str_to_int64(score);
+		return true;
+	}
+	return false;
+}
+
+int64_t ExpirationHandler::get_ttl(const Bytes &key){
+	int64_t ex = 0;
+	if(this->get_expire_at(key, &ex)){
 		return (ex - time_ms())/1000;
 	}
 	return -1;
@@ -158,7 +208,7 @@ void ExpirationHandler::expire_loop(){
 		// the database operations take the binlog mutex, so they must not
 		// be done while holding the expiration mutex
 		log_debug("expired %s", key.c_str());
-		ssdb->del(key);
+		expire_key(ssdb, key);
 		ssdb->zdel(this->list_name, key);
 		{
 			Locking l(&this->mutex);
