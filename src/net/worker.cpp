@@ -77,16 +77,27 @@ int ProcWorker::proc(ProcJob *job){
 	 * them to the database with a single call. The clients are answered
 	 * after the write, so that an acknowledged write is never lost.
 	 */
+	int max_batch = job->serv->group_commit_batch;
+	int64_t timeout = job->serv->group_commit_timeout;
+	double group_start = microtime();
+
 	execute(job);
 	pending_jobs.push_back(job);
 
+	bool group_full = ((int)pending_jobs.size() >= max_batch);
+	bool timed_out = (timeout > 0 && (microtime() - group_start) * 1000000.0 >= timeout);
+
 	ProcJob *extra = NULL;
-	while(pending_jobs.size() < MAX_GROUP_BATCH && this->pool->try_pop_job(&extra)){
+	while(!group_full && !timed_out && this->pool->try_pop_job(&extra)){
 		execute(extra);
 		pending_jobs.push_back(extra);
+
+		group_full = ((int)pending_jobs.size() >= max_batch);
+		// a slow command must not hold the group indefinitely
+		timed_out = (timeout > 0 && (microtime() - group_start) * 1000000.0 >= timeout);
 	}
 
-	if(pending_jobs.size() >= MAX_GROUP_BATCH || !this->pool->has_pending_job()){
+	if(group_full || timed_out || !this->pool->has_pending_job()){
 		flush_and_reply();
 	}
 	return 0;

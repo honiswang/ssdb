@@ -62,6 +62,15 @@ public:
     std::set<std::string> passwords;
 	double slowlog_timeout; // in ms, but in config file, it's in seconds
 
+	/*
+	 * Group commit of the write path: at most group_commit_batch commands
+	 * are written to the database with one call, and a command waits at
+	 * most group_commit_timeout microseconds for the group to be written
+	 * (0 means no limit).
+	 */
+	int group_commit_batch;
+	int group_commit_timeout;
+
 	~NetworkServer();
 	
 	// could be called only once

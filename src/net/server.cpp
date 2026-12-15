@@ -61,6 +61,8 @@ NetworkServer::NetworkServer(){
 	writer = NULL;
 	reader = NULL;
 	slow = NULL;
+	group_commit_batch = GROUP_COMMIT_BATCH;
+	group_commit_timeout = GROUP_COMMIT_TIMEOUT;
 
 	fdes = new Fdevents();
 	ip_filter = new IpFilter();
@@ -242,6 +244,20 @@ NetworkServer* NetworkServer::init(const Config &conf, int num_readers, int num_
 				log_info("    slowlog_timeout: %.3f ms", serv->slowlog_timeout);
 			}
 		}
+	}
+
+	// group commit of the write path
+	{
+		int batch = conf.get_num("group_commit.batch");
+		if(batch > 0){
+			serv->group_commit_batch = batch;
+		}
+		int timeout = conf.get_num("group_commit.timeout");
+		if(timeout > 0){
+			serv->group_commit_timeout = timeout;
+		}
+		log_info("group_commit    : batch: %d, timeout: %d us",
+			serv->group_commit_batch, serv->group_commit_timeout);
 	}
 
 	return serv;
