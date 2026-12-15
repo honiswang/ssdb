@@ -26,6 +26,7 @@ public:
 	~ProcWorker(){}
 	void init();
 	int proc(ProcJob *job);
+	void on_idle();
 
 	// the writer collects the commands in a group and writes them to the
 	// database with a single call
@@ -34,11 +35,17 @@ public:
 private:
 	// runs the command, the answer is not sent yet
 	void execute(ProcJob *job);
-	// writes the collected group to the database and answers the clients
+	// writes the collected group and answers the clients
 	void flush_and_reply();
+	// writes the collected group
+	void flush_pending();
 	void send_response(ProcJob *job);
 
 	bool is_writer;
+	// the answer is sent before the group is written to the database
+	bool ack_immediate;
+	// the server the commands belong to
+	NetworkServer *net;
 	std::vector<ProcJob *> pending_jobs;
 };
 

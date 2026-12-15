@@ -92,6 +92,41 @@ def test_concurrent_incr():
     check('no errors during the concurrent run', errors, [])
     c.close()
 
+def test_read_your_writes():
+    """a read must see the write that was sent before it on the same connection"""
+    c = SSDB(HOST, PORT)
+    s = socket.create_connection((HOST, PORT), 10)
+    s.settimeout(30)
+    buf = b''
+    bad_raw = 0
+    for i in range(200):
+        key = 't_ryw%d' % i
+        val = 'v%d' % i
+        s.sendall(encode(['set', key, val]) + encode(['get', key]))
+        got = []
+        while len(got) < 4:
+            while b'\n' not in buf:
+                d = s.recv(65536)
+                if not d:
+                    break
+                buf += d
+            i2 = buf.index(b'\n')
+            line, buf = buf[:i2], buf[i2 + 1:]
+            if not line.strip():
+                continue
+            ln = int(line)
+            while len(buf) < ln + 1:
+                buf += s.recv(65536)
+            got.append(buf[:ln].decode())
+            buf = buf[ln:]
+            if buf[:1] == b'\n':
+                buf = buf[1:]
+        if got[3] != val:
+            bad_raw += 1
+    s.close()
+    check('read-after-write on the same connection', bad_raw, 0)
+    c.close()
+
 def test_pipelined_order():
     """the answers of a pipelined batch must come back in order"""
     c = SSDB(HOST, PORT)
@@ -189,6 +224,7 @@ def main():
     print('--- group commit ---')
     test_concurrent_incr()
     test_pipelined_order()
+    test_read_your_writes()
 
     print()
     if failed:

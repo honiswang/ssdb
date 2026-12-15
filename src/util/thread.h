@@ -12,6 +12,7 @@ found in the LICENSE file.
 #include <string.h>
 #include <errno.h>
 #include <pthread.h>
+#include <time.h>
 #include <queue>
 #include <vector>
 
@@ -88,6 +89,8 @@ class Queue{
 		int pop(T *data);
 		// does not block, returns -1 when the queue is empty
 		int try_pop(T *data);
+		// waits at most ms milliseconds, returns 0 when nothing arrived
+		int pop_timeout(T *data, int ms);
 };
 
 
@@ -130,6 +133,8 @@ class WorkerPool{
 				virtual void init(){}
 				virtual void destroy(){}
 				virtual int proc(JOB job) = 0;
+				// called when the worker has nothing to do for a while
+				virtual void on_idle(){}
 				/*
 				 * A worker in batch mode does not let the pool return its job
 				 * to the result queue. It keeps the job until a whole batch is
@@ -276,6 +281,32 @@ int Queue<T>::try_pop(T *data){
 	return 1;
 }
 
+template <class T>
+int Queue<T>::pop_timeout(T *data, int ms){
+	if(pthread_mutex_lock(&mutex) != 0){
+		return -1;
+	}
+	while(items.empty()){
+		struct timespec ts;
+		clock_gettime(CLOCK_REALTIME, &ts);
+		ts.tv_sec += ms / 1000;
+		ts.tv_nsec += (long)(ms % 1000) * 1000000L;
+		if(ts.tv_nsec >= 1000000000L){
+			ts.tv_sec += 1;
+			ts.tv_nsec -= 1000000000L;
+		}
+		int r = pthread_cond_timedwait(&cond, &mutex, &ts);
+		if(r == ETIMEDOUT && items.empty()){
+			pthread_mutex_unlock(&mutex);
+			return 0;
+		}
+	}
+	*data = items.front();
+	items.pop();
+	pthread_mutex_unlock(&mutex);
+	return 1;
+}
+
 
 template <class T>
 SelectableQueue<T>::SelectableQueue(){
@@ -377,6 +408,10 @@ int WorkerPool<W, JOB>::pop(JOB *job){
 	return this->results.pop(job);
 }
 
+// how long a batch worker waits for a new job before it looks at the work
+// it is still holding, in milliseconds
+#define IDLE_POP_MS		1
+
 template<class W, class JOB>
 void* WorkerPool<W, JOB>::_run_worker(void *arg){
 	struct run_arg *p = (struct run_arg*)arg;
@@ -390,13 +425,28 @@ void* WorkerPool<W, JOB>::_run_worker(void *arg){
 	worker->init();
 	while(1){
 		JOB job;
-		if(tp->jobs.pop(&job) == -1){
+		int r;
+		if(worker->batch_mode()){
+			/*
+			 * A batch worker may still hold commands that are not written
+			 * yet. It wakes up regularly so that it can finish them when no
+			 * new command arrives.
+			 */
+			r = tp->jobs.pop_timeout(&job, IDLE_POP_MS);
+		}else{
+			r = tp->jobs.pop(&job);
+		}
+		if(r == -1){
 			fprintf(stderr, "jobs.pop error\n");
 			::exit(0);
 			break;
 		}
 		if(!tp->started){
 			break;
+		}
+		if(r == 0){
+			worker->on_idle();
+			continue;
 		}
 		worker->proc(job);
 		if(worker->batch_mode()){

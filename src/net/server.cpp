@@ -63,6 +63,7 @@ NetworkServer::NetworkServer(){
 	slow = NULL;
 	group_commit_batch = GROUP_COMMIT_BATCH;
 	group_commit_timeout = GROUP_COMMIT_TIMEOUT;
+	group_commit_ack_immediate = 0;
 
 	fdes = new Fdevents();
 	ip_filter = new IpFilter();
@@ -256,8 +257,14 @@ NetworkServer* NetworkServer::init(const Config &conf, int num_readers, int num_
 		if(timeout > 0){
 			serv->group_commit_timeout = timeout;
 		}
-		log_info("group_commit    : batch: %d, timeout: %d us",
-			serv->group_commit_batch, serv->group_commit_timeout);
+		std::string ack = conf.get_str("group_commit.ack");
+		strtolower(&ack);
+		if(ack == "immediate"){
+			serv->group_commit_ack_immediate = 1;
+		}
+		log_info("group_commit    : batch: %d, timeout: %d us, ack: %s",
+			serv->group_commit_batch, serv->group_commit_timeout,
+			serv->group_commit_ack_immediate? "immediate" : "after_flush");
 	}
 
 	return serv;
@@ -387,15 +394,11 @@ void NetworkServer::serve(){
 			int result = this->proc(job);
 			if(result == PROC_THREAD){
 				/*
-				 * The command is executed by a worker. The commands that the
-				 * client already sent are in the buffer of the link, they
-				 * are parsed right away. That way the worker has several
-				 * commands at hand and can write them to the database with
-				 * a single call.
+				 * The command is executed by a worker. The next command of
+				 * the connection is parsed after this one is answered, so
+				 * the commands of a connection are executed in order. That
+				 * matters when a write and a read are pipelined together.
 				 */
-				if(!link->input->empty()){
-					ready_list_2.push_back(link);
-				}
 			}else if(result == PROC_BACKEND){
 				link->pending_jobs --;
 				// link_count does not include backend links

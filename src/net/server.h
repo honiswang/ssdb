@@ -70,6 +70,13 @@ public:
 	 */
 	int group_commit_batch;
 	int group_commit_timeout;
+	/*
+	 * 0: the client is answered after the group is written to the database.
+	 * 1: the client is answered as soon as the command is executed, the
+	 *    group is written afterwards. A command that was answered is lost
+	 *    when the process crashes before the group is written.
+	 */
+	int group_commit_ack_immediate;
 
 	~NetworkServer();
 	
