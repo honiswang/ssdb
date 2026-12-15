@@ -323,8 +323,19 @@ void NetworkServer::serve(){
 		for(it = ready_list.begin(); it != ready_list.end(); it ++){
 			Link *link = *it;
 			fdes->del(link->fd());
+			// the answer of an earlier job may still be in the buffer
+			if(!link->output->empty()){
+				fdes->set(link->fd(), FDEVENT_OUT, 1, link);
+			}
 
 			if(link->error()){
+				if(link->pending_jobs > 0){
+					// a job is still running and would use the link, it is
+					// deleted when the last job is finished
+					log_warn("fd: %d, link error, deferred, pending_jobs: %d",
+						link->fd(), link->pending_jobs);
+					continue;
+				}
 				this->link_count --;
 				delete link;
 				continue;
@@ -341,19 +352,39 @@ void NetworkServer::serve(){
 				fdes->set(link->fd(), FDEVENT_IN, 1, link);
 				continue;
 			}
-			
+
 			link->active_time = microtime();
 
 			ProcJob *job = new ProcJob();
 			job->link = link;
-			job->req = link->last_recv();
+			// the job gets its own copy of the request
+			job->set_request(*link->last_recv());
+			// the answers are sent in the order of the commands
+			job->seq = link->next_job_seq ++;
+			/*
+			 * The link is counted before the job is handed over, the
+			 * worker may finish it before this thread continues. The link
+			 * must not be deleted while a job is still using it.
+			 */
+			link->pending_jobs ++;
 			int result = this->proc(job);
 			if(result == PROC_THREAD){
-				//
+				/*
+				 * The command is executed by a worker. The commands that the
+				 * client already sent are in the buffer of the link, they
+				 * are parsed right away. That way the worker has several
+				 * commands at hand and can write them to the database with
+				 * a single call.
+				 */
+				if(!link->input->empty()){
+					ready_list_2.push_back(link);
+				}
 			}else if(result == PROC_BACKEND){
+				link->pending_jobs --;
 				// link_count does not include backend links
 				this->link_count --;
 			}else{
+				link->pending_jobs --;
 				proc_result(job, &ready_list_2);
 			}
 		} // end foreach ready link
@@ -407,11 +438,21 @@ int NetworkServer::proc_result(ProcJob *job, ready_list_t *ready_list){
 		job->cmd->time_proc += job->time_proc;
 	}
 	delete job;
-	
+	link->pending_jobs --;
+
 	if(result == PROC_ERROR){
 		link->mark_error();
+	}
+	if(link->error()){
+		if(link->pending_jobs > 0){
+			// the link must not be deleted while a job is still running, it
+			// is deleted when the last job is finished
+			return result;
+		}
 		ready_list->push_back(link);
-	}else{
+		return result;
+	}
+	{
 		if(link->output->empty()){
 			fdes->clr(link->fd(), FDEVENT_OUT);
 			if(link->input->empty()){
@@ -467,8 +508,10 @@ int NetworkServer::proc_client_event(const Fdevent *fde, ready_list_t *ready_lis
 	}else if(fde->events & FDEVENT_OUT){
 		int len = link->write();
 		//log_debug("fd: %d, write: %d", link->fd(), len);
-		if(len <= 0){
-			log_debug("fd: %d, write: %d, delete link", link->fd(), len);
+		if(len < 0){
+			// a negative return value is an error, zero only means that
+			// there was nothing left to write
+			log_warn("fd: %d, write: %d, delete link", link->fd(), len);
 			link->mark_error();
 			ready_list->push_back(link);
 			return 0;
@@ -534,14 +577,12 @@ int NetworkServer::proc(ProcJob *job){
 		job->time_proc = 1000 * (microtime() - job->stime) - job->time_wait;
 	}while(0);
 	
-	if(job->link->send(job->resp.resp) == -1){
+	/*
+	 * The answer is sent through the link, which keeps the answers of a
+	 * connection in the order of the commands.
+	 */
+	if(job->link->add_output(job->seq, job->resp.resp) < 0){
 		job->result = PROC_ERROR;
-	}else{
-		// try to write socket before it would be added to fdevents
-		// socket is NONBLOCK, so it won't block.
-		if(job->link->write() < 0){
-			job->result = PROC_ERROR;
-		}
 	}
 
 	return job->result;

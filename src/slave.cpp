@@ -543,6 +543,12 @@ int Slave::proc_sync(const Binlog &log, const std::vector<Bytes> &req){
 	if(log.type() == BinlogType::COPY){
 		this->last_key = log.key().String();
 	}
+	/*
+	 * The data has to reach the database before the position is stored,
+	 * otherwise a crash of the slave would make it continue after the
+	 * position and lose the data that was not written yet.
+	 */
+	ssdb->flush_writes();
 	this->save_status();
 	return 0;
 }

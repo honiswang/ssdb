@@ -56,10 +56,21 @@ struct ProcJob{
 	double stime;     // in seconds
 	double time_wait; // in ms
 	double time_proc; // in ms
-	
+
 	const Request *req;
+	// the position of the command in the stream of the connection, the
+	// answers are sent in this order
+	uint64_t seq;
+	/*
+	 * The arguments of the request belong to the link, which may parse the
+	 * next command of the same connection before this job is executed. The
+	 * job therefore owns a copy of them.
+	 */
+	std::string req_buf;
+	std::vector<int> req_offsets;
+	Request req_storage;
 	Response resp;
-	
+
 	ProcJob(){
 		result = 0;
 		serv = NULL;
@@ -68,9 +79,14 @@ struct ProcJob{
 		stime = 0;
 		time_wait = 0;
 		time_proc = 0;
+		req = NULL;
+		seq = 0;
 	}
 	~ProcJob(){
 	}
+
+	// takes over a copy of the request
+	void set_request(const Request &req);
 };
 
 

@@ -166,6 +166,10 @@ void ExpirationHandler::expire_loop(){
 		}
 		expired ++;
 	}
+	if(expired > 0){
+		// the expired keys have to reach the database
+		ssdb->flush_writes();
+	}
 }
 
 void* ExpirationHandler::thread_func(void *arg){

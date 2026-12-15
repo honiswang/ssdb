@@ -7,12 +7,14 @@ found in the LICENSE file.
 #define NET_LINK_H_
 
 #include <vector>
+#include <map>
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 
 #include "../util/bytes.h"
+#include "../util/thread.h"
 
 #include "link_redis.h"
 
@@ -34,8 +36,28 @@ class Link{
 		bool auth;
 		bool ignore_key_range;
 
+		// number of jobs that are still running for this link. The link must
+		// not be deleted while a job is running, it would still use it.
+		int pending_jobs;
+
 		Buffer *input;
 		Buffer *output;
+
+		/*
+		 * The output is written by the worker that executed the command and
+		 * by the event loop, when the socket was full. Several commands of
+		 * the same connection can be in flight, so the buffer needs a lock.
+		 */
+		Mutex output_mutex;
+
+		/*
+		 * The commands of a connection may be executed by different threads
+		 * and may finish in a different order than they were sent. Their
+		 * answers are collected here and sent in the order of the commands.
+		 */
+		uint64_t next_job_seq;
+		uint64_t next_output_seq;
+		std::map<uint64_t, std::vector<std::string> > pending_output;
 		
 		double create_time;
 		double active_time;
@@ -66,6 +88,8 @@ class Link{
 		// read network data info buffer
 		int read();
 		int write();
+		// writes the buffered data, the caller has to hold output_mutex
+		int write_output();
 		// flush buffered data to network
 		// REQUIRES: nonblock
 		int flush();
@@ -88,6 +112,13 @@ class Link{
 		int send(const Bytes &s1, const Bytes &s2, const Bytes &s3);
 		int send(const Bytes &s1, const Bytes &s2, const Bytes &s3, const Bytes &s4);
 		int send(const Bytes &s1, const Bytes &s2, const Bytes &s3, const Bytes &s4, const Bytes &s5);
+
+		// stores the answer of a command and sends the answers in the order
+		// of the commands
+		int add_output(uint64_t seq, const std::vector<std::string> &packet);
+		// appends the answer to the output buffer, the caller has to hold
+		// output_mutex
+		int append_output(const std::vector<std::string> &packet);
 
 		const std::vector<Bytes>* last_recv(){
 			return &recv_data;

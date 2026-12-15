@@ -42,6 +42,8 @@ public:
 
 	virtual int flushdb();
 
+	virtual int flush_writes();
+
 	// return (start, end], not include start
 	virtual Iterator* iterator(const std::string &start, const std::string &end, uint64_t limit);
 	virtual Iterator* rev_iterator(const std::string &start, const std::string &end, uint64_t limit);

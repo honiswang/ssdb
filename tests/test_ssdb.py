@@ -12,7 +12,7 @@ The tests cover the bugs that were fixed:
     * an invalid zset score must be rejected
     * utf-8 values survive the round trip
 """
-import os, sys
+import os, sys, threading, socket
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'api', 'python'))
 from SSDB import SSDB
@@ -30,6 +30,105 @@ def check(name, got, want):
         print('    want: %r' % (want,))
         failed.append(name)
     return ok
+
+def encode(args):
+    """one request of the ssdb protocol, terminated by an empty line"""
+    parts = []
+    for a in args:
+        if isinstance(a, str):
+            a = a.encode()
+        parts.append(str(len(a)).encode() + b'\n' + a)
+    return b'\n'.join(parts) + b'\n\n'
+
+def pipeline_incr(key, n, errors):
+    """sends n increments in one batch, like a client that pipelines"""
+    try:
+        s = socket.create_connection((HOST, PORT), 10)
+        s.settimeout(30)
+        payload = b''
+        for i in range(n):
+            payload += encode(['incr', key, '1'])
+        s.sendall(payload)
+        buf = b''
+        got = 0
+        while got < n * 2:
+            while b'\n' not in buf:
+                d = s.recv(65536)
+                if not d:
+                    break
+                buf += d
+            if b'\n' not in buf:
+                break
+            i = buf.index(b'\n')
+            line, buf = buf[:i], buf[i+1:]
+            if not line.strip():
+                continue
+            ln = int(line)
+            while len(buf) < ln + 1:
+                buf += s.recv(65536)
+            buf = buf[ln:]
+            if buf[:1] == b'\n':
+                buf = buf[1:]
+            got += 1
+        s.close()
+    except Exception as e:
+        errors.append(repr(e))
+
+def test_concurrent_incr():
+    """the increments of a counter must not get lost"""
+    c = SSDB(HOST, PORT)
+    c.request('set', ['t_conc', '0'])
+    clients, per = 8, 500
+    errors = []
+    ths = [threading.Thread(target=pipeline_incr, args=('t_conc', per, errors))
+           for _ in range(clients)]
+    for t in ths:
+        t.start()
+    for t in ths:
+        t.join()
+    r = c.request('get', ['t_conc'])
+    check('no lost updates (%d clients x %d incr)' % (clients, per),
+          r.data, str(clients * per))
+    check('no errors during the concurrent run', errors, [])
+    c.close()
+
+def test_pipelined_order():
+    """the answers of a pipelined batch must come back in order"""
+    c = SSDB(HOST, PORT)
+    n = 200
+    for i in range(n):
+        c.request('set', ['t_pipe%d' % i, 'pv%d' % i])
+    s = socket.create_connection((HOST, PORT), 10)
+    s.settimeout(30)
+    payload = b''
+    for i in range(n):
+        payload += encode(['get', 't_pipe%d' % i])
+    s.sendall(payload)
+    buf = b''
+    vals = []
+    while len(vals) < n * 2:
+        while b'\n' not in buf:
+            d = s.recv(65536)
+            if not d:
+                break
+            buf += d
+        if b'\n' not in buf:
+            break
+        i = buf.index(b'\n')
+        line, buf = buf[:i], buf[i+1:]
+        if not line.strip():
+            continue
+        ln = int(line)
+        while len(buf) < ln + 1:
+            buf += s.recv(65536)
+        vals.append(buf[:ln].decode())
+        buf = buf[ln:]
+        if buf[:1] == b'\n':
+            buf = buf[1:]
+    s.close()
+    got = vals[1::2]
+    check('pipelined answers keep their order', got, ['pv%d' % i for i in range(n)])
+    c.close()
 
 def main():
     c = SSDB(HOST, PORT)
@@ -86,6 +185,10 @@ def main():
     check('utf-8 value', r.data, '中文值')
 
     c.close()
+
+    print('--- group commit ---')
+    test_concurrent_incr()
+    test_pipelined_order()
 
     print()
     if failed:

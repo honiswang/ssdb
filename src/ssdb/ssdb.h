@@ -23,6 +23,14 @@ public:
 	
 	virtual int flushdb() = 0;
 
+	/*
+	 * Writes the changes that are still waiting to be grouped to the
+	 * database. It has to be called before the position of a slave is
+	 * stored, otherwise a crash would make the slave continue after the
+	 * position and lose the data that was not written yet.
+	 */
+	virtual int flush_writes() = 0;
+
 	// return (start, end], not include start
 	virtual Iterator* iterator(const std::string &start, const std::string &end, uint64_t limit) = 0;
 	virtual Iterator* rev_iterator(const std::string &start, const std::string &end, uint64_t limit) = 0;

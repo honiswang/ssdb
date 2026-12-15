@@ -8,6 +8,8 @@ found in the LICENSE file.
 
 #include <string>
 #include <atomic>
+#include <map>
+#include <vector>
 #include "leveldb/db.h"
 #include "leveldb/options.h"
 #include "leveldb/slice.h"
@@ -24,7 +26,7 @@ private:
 public:
 	Binlog(){}
 	Binlog(uint64_t seq, char type, char cmd, const leveldb::Slice &key);
-		
+
 	int load(const Bytes &s);
 	int load(const leveldb::Slice &s);
 	int load(const std::string &s);
@@ -46,6 +48,19 @@ public:
 	std::string dumps() const;
 };
 
+/*
+ * A write that was handed over to the database but is not flushed yet.
+ * The commands of a group see the writes of the commands before them
+ * through this overlay, so that read-modify-write commands (incr, hset,
+ * qpush, ...) stay correct while the group is being collected.
+ */
+struct PendingWrite{
+	uint64_t version;
+	bool deleted;
+	std::string value;
+	PendingWrite() : version(0), deleted(false){}
+};
+
 // circular queue
 class BinlogQueue{
 private:
@@ -55,9 +70,26 @@ private:
 	std::atomic<uint64_t> min_seq_;
 	std::atomic<uint64_t> last_seq;
 	uint64_t tran_seq;
+	uint64_t tran_seq_base;
+	bool tran_committed;
 	int capacity;
 	leveldb::WriteBatch batch;
 	bool sync;
+
+	// --- group commit ---
+	// the writes of all the commands that are not flushed yet
+	leveldb::WriteBatch group_batch;
+	// the not yet flushed writes, indexed by key
+	std::map<std::string, PendingWrite> overlay;
+	// the writes of the command that is running
+	std::map<std::string, PendingWrite> cmd_writes;
+	uint64_t group_seq;
+	uint64_t group_version;
+	uint64_t flushed_version;
+	// number of commands that are waiting to be flushed
+	std::atomic<int> pending_count;
+	// protects the overlay, it is read by the reader threads
+	Mutex overlay_mutex;
 
 	volatile bool thread_quit;
 	static void* log_clean_thread_func(void *arg);
@@ -104,6 +136,35 @@ public:
 		return last_seq.load();
 	}
 
+	// --- group commit ---
+
+	/*
+	 * Writes the collected group to the database with a single call. It has
+	 * to be called before the clients of the group get their answer, so that
+	 * an acknowledged write is never lost.
+	 * It must not be called while a transaction is running.
+	 */
+	leveldb::Status flush_group();
+
+	// number of commands that are not flushed yet
+	int pending() const{
+		return pending_count.load();
+	}
+
+	/*
+	 * Reads a key. The not yet flushed writes take precedence over the
+	 * content of the database, so that a command sees the effect of the
+	 * commands that were executed before it.
+	 * @returns 1 : found, 0 : not found, -1 : error
+	 */
+	int read(const std::string &key, std::string *val);
+
+	/*
+	 * Looks the key up in the not yet flushed writes only.
+	 * @returns 1 : found, 0 : deleted, -1 : not pending
+	 */
+	int get_pending(const std::string &key, std::string *val);
+
 	std::string stats() const;
 };
 
@@ -116,7 +177,7 @@ public:
 		logs->mutex.lock();
 		logs->begin();
 	}
-	
+
 	~Transaction(){
 		// it is safe to call rollback after commit
 		logs->rollback();

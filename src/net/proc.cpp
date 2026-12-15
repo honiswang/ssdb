@@ -10,6 +10,30 @@ found in the LICENSE file.
 ProcMap::ProcMap(){
 }
 
+void ProcJob::set_request(const Request &req){
+	/*
+	 * The arguments are copied into one buffer, the offsets tell where
+	 * every argument starts. A copy is needed because the link may parse
+	 * the next command of the same connection before this job is executed.
+	 */
+	req_buf.clear();
+	req_offsets.clear();
+	req_offsets.reserve(req.size());
+	for(size_t i=0; i<req.size(); i++){
+		req_offsets.push_back((int)req_buf.size());
+		req_buf.append(req[i].data(), req[i].size());
+	}
+
+	req_storage.clear();
+	req_storage.reserve(req.size());
+	for(size_t i=0; i<req.size(); i++){
+		int begin = req_offsets[i];
+		int end = (i + 1 < req.size()) ? req_offsets[i+1] : (int)req_buf.size();
+		req_storage.push_back(Bytes(req_buf.data() + begin, end - begin));
+	}
+	this->req = &req_storage;
+}
+
 ProcMap::~ProcMap(){
 	proc_map_t::iterator it;
 	for(it=proc_map.begin(); it!=proc_map.end(); it++){

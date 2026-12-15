@@ -70,9 +70,21 @@ err:
 	return NULL;
 }
 
+int SSDBImpl::flush_writes(){
+	leveldb::Status s = binlogs->flush_group();
+	if(!s.ok()){
+		log_error("flush_writes error: %s", s.ToString().c_str());
+		return -1;
+	}
+	return 0;
+}
+
 int SSDBImpl::flushdb(){
 	int ret = 0;
 	bool stop = false;
+	// the writes that are not flushed yet have to reach the database
+	// before everything is deleted
+	binlogs->flush_group();
 	{
 		Transaction trans(binlogs);
 		while(!stop){
@@ -157,19 +169,18 @@ int SSDBImpl::raw_del(const Bytes &key){
 }
 
 int SSDBImpl::raw_get(const Bytes &key, std::string *val){
-	leveldb::ReadOptions opts;
-	opts.fill_cache = false;
-	leveldb::Status s = ldb->Get(opts, slice(key), val);
-	if(s.IsNotFound()){
+	// the not yet flushed writes take precedence
+	std::string buf(key.data(), key.size());
+	int ret = binlogs->read(buf, val);
+	if(ret == 0){
 		return 0;
 	}
-	if(!s.ok()){
-		log_error("get error: %s", s.ToString().c_str());
+	if(ret < 0){
+		log_error("get error");
 		return -1;
 	}
 	return 1;
 }
-
 int SSDBImpl::apply_raw(const Bytes &key, const Bytes &val, char cmd, char log_type){
 	Transaction trans(binlogs);
 

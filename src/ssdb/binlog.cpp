@@ -187,6 +187,12 @@ BinlogQueue::BinlogQueue(leveldb::DB *db, bool enabled, int capacity, bool sync)
 	this->min_seq_.store(0);
 	this->last_seq.store(0);
 	this->tran_seq = 0;
+	this->tran_seq_base = 0;
+	this->tran_committed = false;
+	this->group_seq = 0;
+	this->group_version = 0;
+	this->flushed_version = 0;
+	this->pending_count.store(0);
 	this->capacity = capacity;
 	this->enabled = enabled;
 	this->sync = sync;
@@ -219,6 +225,8 @@ BinlogQueue::BinlogQueue(leveldb::DB *db, bool enabled, int capacity, bool sync)
 }
 
 BinlogQueue::~BinlogQueue(){
+	// the writes that are not flushed yet have to reach the database
+	this->flush_group();
 	if(this->enabled){
 		thread_quit = true;
 		for(int i=0; i<100; i++){
@@ -241,23 +249,63 @@ std::string BinlogQueue::stats() const{
 }
 
 void BinlogQueue::begin(){
-	tran_seq = last_seq.load();
+	// the sequence numbers continue where the group left off, they are only
+	// published when the group is flushed
+	tran_seq_base = group_seq;
+	tran_seq = group_seq;
+	tran_committed = false;
 	batch.Clear();
+	cmd_writes.clear();
 }
 
 void BinlogQueue::rollback(){
+	if(!tran_committed){
+		// the command failed, its sequence numbers are used again
+		group_seq = tran_seq_base;
+	}
 	tran_seq = 0;
+	batch.Clear();
+	cmd_writes.clear();
 }
 
-leveldb::Status BinlogQueue::commit(){
-	leveldb::WriteOptions write_opts;
-	write_opts.sync = this->sync;
-	leveldb::Status s = db->Write(write_opts, &batch);
-	if(s.ok()){
-		last_seq.store(tran_seq);
-		tran_seq = 0;
+/*
+ * leveldb 1.20 has no WriteBatch::Append(), so the batches are merged with
+ * the handler interface.
+ */
+class BatchMerger : public leveldb::WriteBatch::Handler{
+public:
+	leveldb::WriteBatch *dst;
+	BatchMerger(leveldb::WriteBatch *d) : dst(d){}
+	virtual void Put(const leveldb::Slice &key, const leveldb::Slice &value){
+		dst->Put(key, value);
 	}
-	return s;
+	virtual void Delete(const leveldb::Slice &key){
+		dst->Delete(key);
+	}
+};
+
+leveldb::Status BinlogQueue::commit(){
+	/*
+	 * The writes of this command join the group. They reach the database
+	 * together with the other commands of the group, in a single write.
+	 */
+	BatchMerger merger(&group_batch);
+	batch.Iterate(&merger);
+	batch.Clear();
+
+	{
+		Locking l(&overlay_mutex);
+		group_version ++;
+		for(std::map<std::string, PendingWrite>::iterator it = cmd_writes.begin(); it != cmd_writes.end(); ++it){
+			PendingWrite w = it->second;
+			w.version = group_version;
+			overlay[it->first] = w;
+		}
+		cmd_writes.clear();
+		pending_count ++;
+	}
+	tran_committed = true;
+	return leveldb::Status::OK();
 }
 
 void BinlogQueue::add_log(char type, char cmd, const leveldb::Slice &key){
@@ -265,6 +313,7 @@ void BinlogQueue::add_log(char type, char cmd, const leveldb::Slice &key){
 		return;
 	}
 	tran_seq ++;
+	group_seq = tran_seq;
 	Binlog log(tran_seq, type, cmd, key);
 	batch.Put(encode_seq_key(tran_seq), log.repr());
 }
@@ -280,11 +329,82 @@ void BinlogQueue::add_log(char type, char cmd, const std::string &key){
 // leveldb put
 void BinlogQueue::Put(const leveldb::Slice& key, const leveldb::Slice& value){
 	batch.Put(key, value);
+
+	PendingWrite w;
+	w.deleted = false;
+	w.value.assign(value.data(), value.size());
+	cmd_writes[std::string(key.data(), key.size())] = w;
 }
 
 // leveldb delete
 void BinlogQueue::Delete(const leveldb::Slice& key){
 	batch.Delete(key);
+
+	PendingWrite w;
+	w.deleted = true;
+	cmd_writes[std::string(key.data(), key.size())] = w;
+}
+
+leveldb::Status BinlogQueue::flush_group(){
+	Locking l(&this->mutex);
+	if(this->group_batch.ApproximateSize() == 0){
+		return leveldb::Status::OK();
+	}
+
+	leveldb::WriteOptions write_opts;
+	write_opts.sync = this->sync;
+	leveldb::Status s = db->Write(write_opts, &group_batch);
+	if(s.ok()){
+		// the sequence numbers of the group are published now
+		last_seq.store(group_seq);
+		group_batch.Clear();
+		{
+			Locking lo(&overlay_mutex);
+			flushed_version = group_version;
+			for(std::map<std::string, PendingWrite>::iterator it = overlay.begin(); it != overlay.end(); ){
+				if(it->second.version <= flushed_version){
+					it = overlay.erase(it);
+				}else{
+					++it;
+				}
+			}
+			pending_count = 0;
+		}
+	}
+	return s;
+}
+
+int BinlogQueue::get_pending(const std::string &key, std::string *val){
+	if(this->pending_count.load() <= 0){
+		return -1;
+	}
+	Locking l(&overlay_mutex);
+	std::map<std::string, PendingWrite>::iterator it = overlay.find(key);
+	if(it == overlay.end()){
+		return -1;
+	}
+	if(it->second.deleted){
+		return 0;
+	}
+	*val = it->second.value;
+	return 1;
+}
+
+int BinlogQueue::read(const std::string &key, std::string *val){
+	int r = this->get_pending(key, val);
+	if(r >= 0){
+		return r;
+	}
+	leveldb::ReadOptions opts;
+	opts.fill_cache = false;
+	leveldb::Status s = db->Get(opts, leveldb::Slice(key.data(), key.size()), val);
+	if(s.IsNotFound()){
+		return 0;
+	}
+	if(!s.ok()){
+		return -1;
+	}
+	return 1;
 }
 	
 int BinlogQueue::find_next(uint64_t next_seq, Binlog *log) const{
@@ -415,6 +535,8 @@ int BinlogQueue::del(uint64_t seq){
 }
 
 void BinlogQueue::flush(){
+	// the group has to reach the database before the binlog can be cleared
+	this->flush_group();
 	del_range(this->min_seq_.load(), this->last_seq.load());
 }
 

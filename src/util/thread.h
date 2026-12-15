@@ -86,6 +86,8 @@ class Queue{
 		int push(const T item);
 		// TODO: with timeout
 		int pop(T *data);
+		// does not block, returns -1 when the queue is empty
+		int try_pop(T *data);
 };
 
 
@@ -114,13 +116,28 @@ class WorkerPool{
 	public:
 		class Worker{
 			public:
-				Worker(){};
-				Worker(const std::string &name);
+				Worker(){ pool = NULL; };
+				Worker(const std::string &name) : pool(NULL){
+					this->name = name;
+				}
+				Worker(const std::string &name, WorkerPool *pool) : pool(pool){
+					this->name = name;
+				}
 				virtual ~Worker(){}
 				int id;
+				// the pool this worker belongs to
+				WorkerPool *pool;
 				virtual void init(){}
 				virtual void destroy(){}
 				virtual int proc(JOB job) = 0;
+				/*
+				 * A worker in batch mode does not let the pool return its job
+				 * to the result queue. It keeps the job until a whole batch is
+				 * finished and then pushes the jobs to the result queue itself.
+				 */
+				virtual bool batch_mode(){
+					return false;
+				}
 			private:
 			protected:
 				std::string name;
@@ -152,6 +169,17 @@ class WorkerPool{
 		
 		int push(JOB job);
 		int pop(JOB *job);
+
+		// used by a worker in batch mode
+		int push_result(JOB job){
+			return results.push(job);
+		}
+		bool try_pop_job(JOB *job){
+			return jobs.try_pop(job) == 1;
+		}
+		bool has_pending_job(){
+			return jobs.size() > 0;
+		}
 };
 
 
@@ -229,6 +257,22 @@ int Queue<T>::pop(T *data){
 		return -1;
 	}
 		//fprintf(stderr, "%d wait end 2, job: %d\n", pthread_self(), (int)*data);
+	return 1;
+}
+
+
+template <class T>
+int Queue<T>::try_pop(T *data){
+	if(pthread_mutex_trylock(&mutex) != 0){
+		return -1;
+	}
+	if(items.empty()){
+		pthread_mutex_unlock(&mutex);
+		return -1;
+	}
+	*data = items.front();
+	items.pop();
+	pthread_mutex_unlock(&mutex);
 	return 1;
 }
 
@@ -316,7 +360,6 @@ WorkerPool<W, JOB>::WorkerPool(const char *name){
 	this->name = name;
 	this->started = false;
 }
-
 template<class W, class JOB>
 WorkerPool<W, JOB>::~WorkerPool(){
 	if(started){
@@ -341,7 +384,7 @@ void* WorkerPool<W, JOB>::_run_worker(void *arg){
 	WorkerPool *tp = p->tp;
 	delete p;
 
-	W w(tp->name);
+	W w(tp->name, tp);
 	Worker *worker = (Worker *)&w;
 	worker->id = id;
 	worker->init();
@@ -356,6 +399,11 @@ void* WorkerPool<W, JOB>::_run_worker(void *arg){
 			break;
 		}
 		worker->proc(job);
+		if(worker->batch_mode()){
+			// the worker took the job over, it pushes the job(s) to the
+			// result queue itself once the batch is finished
+			continue;
+		}
 		if(tp->results.push(job) == -1){
 			fprintf(stderr, "results.push error\n");
 			::exit(0);

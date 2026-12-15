@@ -29,6 +29,9 @@ Link::Link(bool is_server){
 	remote_port = -1;
 	auth = false;
 	ignore_key_range = false;
+	pending_jobs = 0;
+	next_job_seq = 0;
+	next_output_seq = 0;
 	
 	if(is_server){
 		input = output = NULL;
@@ -258,6 +261,11 @@ int Link::read(){
 }
 
 int Link::write(){
+	Locking l(&this->output_mutex);
+	return this->write_output();
+}
+
+int Link::write_output(){
 	int ret = 0;
 	int want;
 	while((want = output->size()) > 0){
@@ -428,7 +436,27 @@ const std::vector<Bytes>* Link::recv(){
 	return &this->recv_data;
 }
 
-int Link::send(const std::vector<std::string> &resp){
+int Link::add_output(uint64_t seq, const std::vector<std::string> &resp){
+	Locking l(&this->output_mutex);
+
+	pending_output[seq] = resp;
+
+	// send the answers that are next in line
+	while(true){
+		std::map<uint64_t, std::vector<std::string> >::iterator it = pending_output.find(this->next_output_seq);
+		if(it == pending_output.end()){
+			break;
+		}
+		std::vector<std::string> packet = it->second;
+		pending_output.erase(it);
+		this->next_output_seq ++;
+		this->append_output(packet);
+	}
+
+	return this->write_output();
+}
+
+int Link::append_output(const std::vector<std::string> &resp){
 	if(resp.empty()){
 		return 0;
 	}
@@ -436,15 +464,21 @@ int Link::send(const std::vector<std::string> &resp){
 	if(this->redis){
 		return this->redis->send_resp(this->output, resp);
 	}
-	
-	for(int i=0; i<resp.size(); i++){
+
+	for(int i=0; i<(int)resp.size(); i++){
 		output->append_record(resp[i]);
 	}
 	output->append('\n');
 	return 0;
 }
 
+int Link::send(const std::vector<std::string> &resp){
+	Locking l(&this->output_mutex);
+	return this->append_output(resp);
+}
+
 int Link::send(const std::vector<Bytes> &resp){
+	Locking l(&this->output_mutex);
 	for(int i=0; i<resp.size(); i++){
 		output->append_record(resp[i]);
 	}
@@ -453,12 +487,14 @@ int Link::send(const std::vector<Bytes> &resp){
 }
 
 int Link::send(const Bytes &s1){
+	Locking l(&this->output_mutex);
 	output->append_record(s1);
 	output->append('\n');
 	return 0;
 }
 
 int Link::send(const Bytes &s1, const Bytes &s2){
+	Locking l(&this->output_mutex);
 	output->append_record(s1);
 	output->append_record(s2);
 	output->append('\n');
@@ -466,6 +502,7 @@ int Link::send(const Bytes &s1, const Bytes &s2){
 }
 
 int Link::send(const Bytes &s1, const Bytes &s2, const Bytes &s3){
+	Locking l(&this->output_mutex);
 	output->append_record(s1);
 	output->append_record(s2);
 	output->append_record(s3);
@@ -474,6 +511,7 @@ int Link::send(const Bytes &s1, const Bytes &s2, const Bytes &s3){
 }
 
 int Link::send(const Bytes &s1, const Bytes &s2, const Bytes &s3, const Bytes &s4){
+	Locking l(&this->output_mutex);
 	output->append_record(s1);
 	output->append_record(s2);
 	output->append_record(s3);
@@ -483,6 +521,7 @@ int Link::send(const Bytes &s1, const Bytes &s2, const Bytes &s3, const Bytes &s
 }
 
 int Link::send(const Bytes &s1, const Bytes &s2, const Bytes &s3, const Bytes &s4, const Bytes &s5){
+	Locking l(&this->output_mutex);
 	output->append_record(s1);
 	output->append_record(s2);
 	output->append_record(s3);

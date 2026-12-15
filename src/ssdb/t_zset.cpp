@@ -97,31 +97,32 @@ int SSDBImpl::zincr(const Bytes &name, const Bytes &key, int64_t by, int64_t *ne
 int64_t SSDBImpl::zsize(const Bytes &name){
 	std::string size_key = encode_zsize_key(name);
 	std::string val;
-	leveldb::Status s;
 
-	s = ldb->Get(leveldb::ReadOptions(), size_key, &val);
-	if(s.IsNotFound()){
+	// the not yet flushed writes take precedence
+	int ret = binlogs->read(size_key, &val);
+	if(ret == 0){
 		return 0;
-	}else if(!s.ok()){
-		return -1;
-	}else{
-		if(val.size() != sizeof(uint64_t)){
-			return 0;
-		}
-		int64_t ret; 
-		memcpy(&ret, val.data(), sizeof(int64_t));
-		return ret < 0? 0 : ret;
 	}
+	if(ret < 0){
+		return -1;
+	}
+	if(val.size() != sizeof(uint64_t)){
+		return 0;
+	}
+	int64_t size;
+	memcpy(&size, val.data(), sizeof(int64_t));
+	return size < 0? 0 : size;
 }
 
 int SSDBImpl::zget(const Bytes &name, const Bytes &key, std::string *score){
 	std::string buf = encode_zset_key(name, key);
-	leveldb::Status s = ldb->Get(leveldb::ReadOptions(), buf, score);
-	if(s.IsNotFound()){
+	// the not yet flushed writes take precedence
+	int ret = binlogs->read(buf, score);
+	if(ret == 0){
 		return 0;
 	}
-	if(!s.ok()){
-		log_error("zget error: %s", s.ToString().c_str());
+	if(ret < 0){
+		log_error("zget error");
 		return -1;
 	}
 	return 1;
@@ -389,6 +390,10 @@ static int incr_zsize(SSDBImpl *ssdb, const Bytes &name, int64_t incr){
 }
 
 int64_t SSDBImpl::zfix(const Bytes &name){
+	// the writes that are not flushed yet have to reach the database, the
+	// count is calculated from the content of the database
+	binlogs->flush_group();
+
 	Transaction trans(binlogs);
 	std::string it_start, it_end;
 	Iterator *it;
